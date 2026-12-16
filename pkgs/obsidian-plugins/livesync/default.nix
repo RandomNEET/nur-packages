@@ -1,7 +1,7 @@
 { pkgs, lib }:
 pkgs.stdenv.mkDerivation rec {
   pname = "obsidian-livesync";
-  version = "1.0.54";
+  version = "1.0.56";
   src = null;
   dontUnpack = true;
 
@@ -10,21 +10,21 @@ pkgs.stdenv.mkDerivation rec {
     cp ${
       pkgs.fetchurl {
         url = "https://github.com/vrtmrz/obsidian-livesync/releases/download/${version}/main.js";
-        sha256 = "sha256-RPk8L4f5A8Hl+e1t4kAY/QWbdzKTiePIrpbFI2ySJhQ=";
+        sha256 = "sha256-esSHQg1lTqPPhpGstZ3hJ/HI8ZyoSYE45uM30GA57j8=";
       }
     } $out/main.js
 
     cp ${
       pkgs.fetchurl {
         url = "https://github.com/vrtmrz/obsidian-livesync/releases/download/${version}/manifest.json";
-        sha256 = "sha256-9RcFE5IPHGPUNUC77tpD101ghCfjGPwBJjaxWGssYBM=";
+        sha256 = "sha256-El1pnzHLPt9koU/aOtaJ0izkzSEiDw5ptRgfkcEtGzQ=";
       }
     } $out/manifest.json
 
     cp ${
       pkgs.fetchurl {
         url = "https://github.com/vrtmrz/obsidian-livesync/releases/download/${version}/styles.css";
-        sha256 = "sha256-6Pm1iBxPAEinMkW6hnnVxP2X67GCyr40XXWwbjP2jtQ=";
+        sha256 = "sha256-8EoByUpbby/uI1H8BL9b/8BVMCIAPGkwGn1cZJi+ASc=";
       }
     } $out/styles.css
   '';
