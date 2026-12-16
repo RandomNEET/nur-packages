@@ -15,33 +15,12 @@ DEPS_FILE="deps.json"
 # Template body: keep identical within the same updater family.
 # Requires Bash 4.3+, curl, jq, Perl and GNU coreutils.
 # Source hashes require nix and nix-prefetch-url; NuGet also needs nix-build.
-# Usage: bash update.sh [--commit] [target.nix]; relative arguments use the caller's cwd.
+# Usage: bash update.sh [--commit] [--force] [--no-cache] [target.nix]; relative arguments use the caller's cwd.
 set -euo pipefail
 
-# Color only terminal output; NO_COLOR disables it explicitly.
-log() {
-  local color=$1
-  shift
-  if [[ -t 1 && ${TERM:-} != dumb && -z ${NO_COLOR:-} ]]; then
-    printf '\033[%sm%s\033[0m\n' "$color" "$*"
-  else
-    printf '%s\n' "$*"
-  fi
-}
-
-fail() {
-  log 31 "Error: $*" >&2
-  exit 1
-}
-require() {
-  local command
-  for command in "$@"; do
-    command -v "$command" >/dev/null || fail "Required command not found: $command"
-  done
-}
-require curl jq perl
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/../../scripts/lib/update-common.sh"
+require curl jq perl nix nix-prefetch-url sha256sum awk stat
 update_parse_args "$@"
 TARGET_FILE=$(realpath -- "${UPDATE_TARGET:-${NIX_FILE:-$SCRIPT_DIR/$TARGET}}")
 [[ -f $TARGET_FILE ]] || fail "Target file not found: $TARGET_FILE"
@@ -55,6 +34,7 @@ COMMITTING=0
 cleanup() {
   local status=$? i
   trap - EXIT
+  update_abort_active
   if ((COMMITTING)); then
     for i in "${!DESTINATIONS[@]}"; do
       if [[ -f $UPDATE_TMP/backup/$i ]]; then
@@ -73,14 +53,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 cp -p -- "$TARGET_FILE" "$WORK_FILE"
 log 36 "Checking updates: $(basename -- "$TARGET_DIR")"
-http() { curl --fail --silent --show-error --location --retry 3 "$@"; }
-# Supply GITHUB_TOKEN through the environment, never hardcode or log it.
+# Supply GITHUB_TOKEN through the environment, never hardcode or log it
 github() {
   local headers=(-H 'Accept: application/vnd.github+json')
   if [[ -n ${GITHUB_TOKEN:-} ]]; then
     headers+=(-H "Authorization: Bearer $GITHUB_TOKEN")
   fi
-  http "${headers[@]}" "https://api.github.com/repos/$OWNER/$REPO/$1"
+  update_http "${headers[@]}" "https://api.github.com/repos/$OWNER/$REPO/$1"
 }
 field() {
   FIELD=$1 perl -0777 -ne '
@@ -96,19 +75,6 @@ set_field() {
     die "Expected one $ENV{FIELD} assignment, found $n\n" unless $n == 1;
   ' "${3:-$WORK_FILE}"
 }
-validate_hash() {
-  [[ $1 =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]] || fail "Invalid SHA-256 SRI hash"
-}
-prefetch() {
-  local raw hash args=()
-  [[ ${2:-} != unpack ]] || args+=(--unpack)
-  log 36 "Prefetching: $1" >&2
-  raw=$(nix-prefetch-url "${args[@]}" "$1")
-  [[ -n $raw ]] || fail "Empty source hash"
-  hash=$(nix hash to-sri --type sha256 "$raw")
-  validate_hash "$hash"
-  printf '%s\n' "$hash"
-}
 stage_file() {
   STAGED_FILES+=("$1")
   DESTINATIONS+=("$TARGET_DIR/$2")
@@ -119,6 +85,7 @@ finish() {
     if ! cmp -s -- "${STAGED_FILES[i]}" "${DESTINATIONS[i]}"; then changed=1; fi
   done
   if ((! changed)); then
+    update_cache_clear_used
     log 32 "Already up to date: $TARGET_FILE"
     return
   fi
@@ -134,11 +101,11 @@ finish() {
   COMMITTING=1
   for i in "${!DESTINATIONS[@]}"; do mv -f -- "${STAGED_FILES[i]}" "${DESTINATIONS[i]}"; done
   COMMITTING=0
+  update_cache_clear_used
   log 32 "Updated: $TARGET_FILE"
   update_git_commit "$package" "$old_version" "$new_version" "${DESTINATIONS[@]}"
 }
 
-require nix nix-prefetch-url
 case "$MODE" in
 release)
   metadata=$(github releases/latest)
@@ -146,7 +113,7 @@ release)
   [[ $tag == "$TAG_PREFIX"* ]] || fail "Unexpected release tag: $tag"
   version=${tag#"$TAG_PREFIX"}
   [[ -n $version ]] || fail 'Empty release version'
-  # Only these existing expressions are supported; verify the configured prefix.
+  # Only these existing expressions are supported; verify configured prefix
   expression=$(sed -n 's/^[[:space:]]*tag = \(.*\);/\1/p' "$WORK_FILE")
   # Match literal Nix interpolation, rather than shell expansion.
   # shellcheck disable=SC2016
@@ -155,6 +122,11 @@ release)
   '"v${finalAttrs.version}"' | '"v${version}"') [[ $TAG_PREFIX == v ]] || fail 'Expected v tag prefix' ;;
   *) fail "Unsupported tag expression: $expression" ;;
   esac
+  old_version=$(field version "$TARGET_FILE")
+  if ((! UPDATE_FORCE)) && [[ $version == "$old_version" ]]; then
+    log 32 "Already up to date: $TARGET_FILE ($version)"
+    exit 0
+  fi
   revision=$tag
   set_field version "$version"
   ;;
@@ -162,6 +134,11 @@ branch)
   branch=$(jq -rn --arg branch "$BRANCH" '$branch | @uri')
   metadata=$(github "commits/$branch")
   revision=$(jq -er '.sha | select(type == "string" and test("^[0-9a-f]{40}$"))' <<<"$metadata")
+  old_rev=$(field rev "$TARGET_FILE")
+  if ((! UPDATE_FORCE)) && [[ $revision == "$old_rev" ]]; then
+    log 32 "Already up to date: $TARGET_FILE ($old_rev)"
+    exit 0
+  fi
   date=$(jq -er '.commit.committer.date | capture("^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})T").date' <<<"$metadata")
   set_field version "${VERSION_PREFIX:+$VERSION_PREFIX-}unstable-$date"
   set_field rev "$revision"
@@ -169,12 +146,13 @@ branch)
 *) fail "Unknown GitHub update mode: $MODE" ;;
 esac
 revision_url=$(jq -rn --arg revision "$revision" '$revision | @uri')
-hash=$(prefetch "https://github.com/$OWNER/$REPO/archive/$revision_url.tar.gz" unpack)
+log 36 "Downloading: $OWNER/$REPO ($revision)"
+hash=$(update_prefetch "https://github.com/$OWNER/$REPO/archive/$revision_url.tar.gz" unpack source)
 set_field hash "$hash"
 case "$DEPENDENCIES" in
 none) ;;
 nuget)
-  # Resolve nixpkgs through this repository's flake.lock, with no lockfile writes.
+  # Resolve nixpkgs through repository flake.lock, with no lockfile writes
   require nix-build
   repo_root=$(cd "$SCRIPT_DIR/../.." && pwd)
   [[ -f $repo_root/flake.lock ]] || fail 'Repository flake.lock not found'

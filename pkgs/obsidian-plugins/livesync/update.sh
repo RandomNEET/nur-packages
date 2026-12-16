@@ -9,34 +9,13 @@ ASSETS=("main.js" "manifest.json" "styles.css")
 
 # Template body: keep identical within the same updater family.
 # Requires Bash 4.3+, curl, jq, Perl and GNU coreutils.
-# Source hashes require nix and nix-prefetch-url.
-# Usage: bash update.sh [--commit] [target.nix]; relative arguments use the caller's cwd.
+# Source hashes require nix.
+# Usage: bash update.sh [--commit] [--force] [--no-cache] [target.nix]; relative arguments use the caller's cwd.
 set -euo pipefail
 
-# Color only terminal output; NO_COLOR disables it explicitly.
-log() {
-  local color=$1
-  shift
-  if [[ -t 1 && ${TERM:-} != dumb && -z ${NO_COLOR:-} ]]; then
-    printf '\033[%sm%s\033[0m\n' "$color" "$*"
-  else
-    printf '%s\n' "$*"
-  fi
-}
-
-fail() {
-  log 31 "Error: $*" >&2
-  exit 1
-}
-require() {
-  local command
-  for command in "$@"; do
-    command -v "$command" >/dev/null || fail "Required command not found: $command"
-  done
-}
-require curl jq perl
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/../../scripts/lib/update-common.sh"
+require curl jq perl nix sha256sum awk stat
 update_parse_args "$@"
 TARGET_FILE=$(realpath -- "${UPDATE_TARGET:-${NIX_FILE:-$SCRIPT_DIR/$TARGET}}")
 [[ -f $TARGET_FILE ]] || fail "Target file not found: $TARGET_FILE"
@@ -50,6 +29,7 @@ COMMITTING=0
 cleanup() {
   local status=$? i
   trap - EXIT
+  update_abort_active
   if ((COMMITTING)); then
     for i in "${!DESTINATIONS[@]}"; do
       if [[ -f $UPDATE_TMP/backup/$i ]]; then
@@ -68,14 +48,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 cp -p -- "$TARGET_FILE" "$WORK_FILE"
 log 36 "Checking updates: $(basename -- "$TARGET_DIR")"
-http() { curl --fail --silent --show-error --location --retry 3 "$@"; }
-# Supply GITHUB_TOKEN through the environment, never hardcode or log it.
+# Supply GITHUB_TOKEN through the environment, never hardcode or log it
 github() {
   local headers=(-H 'Accept: application/vnd.github+json')
   if [[ -n ${GITHUB_TOKEN:-} ]]; then
     headers+=(-H "Authorization: Bearer $GITHUB_TOKEN")
   fi
-  http "${headers[@]}" "https://api.github.com/repos/$OWNER/$REPO/$1"
+  update_http "${headers[@]}" "https://api.github.com/repos/$OWNER/$REPO/$1"
 }
 field() {
   FIELD=$1 perl -0777 -ne '
@@ -91,29 +70,13 @@ set_field() {
     die "Expected one $ENV{FIELD} assignment, found $n\n" unless $n == 1;
   ' "${3:-$WORK_FILE}"
 }
-validate_hash() {
-  [[ $1 =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]] || fail "Invalid SHA-256 SRI hash"
-}
-prefetch() {
-  local raw hash args=()
-  [[ ${2:-} != unpack ]] || args+=(--unpack)
-  log 36 "Prefetching: $1" >&2
-  raw=$(nix-prefetch-url "${args[@]}" "$1")
-  [[ -n $raw ]] || fail "Empty source hash"
-  hash=$(nix hash to-sri --type sha256 "$raw")
-  validate_hash "$hash"
-  printf '%s\n' "$hash"
-}
-stage_file() {
-  STAGED_FILES+=("$1")
-  DESTINATIONS+=("$TARGET_DIR/$2")
-}
 finish() {
   local i changed=0
   for i in "${!DESTINATIONS[@]}"; do
     if ! cmp -s -- "${STAGED_FILES[i]}" "${DESTINATIONS[i]}"; then changed=1; fi
   done
   if ((! changed)); then
+    update_cache_clear_used
     log 32 "Already up to date: $TARGET_FILE"
     return
   fi
@@ -129,18 +92,24 @@ finish() {
   COMMITTING=1
   for i in "${!DESTINATIONS[@]}"; do mv -f -- "${STAGED_FILES[i]}" "${DESTINATIONS[i]}"; done
   COMMITTING=0
+  update_cache_clear_used
   log 32 "Updated: $TARGET_FILE"
   update_git_commit "$package" "$old_version" "$new_version" "${DESTINATIONS[@]}"
 }
 
-require nix nix-prefetch-url
 metadata=$(github releases/latest)
 tag=$(jq -er '.tag_name | select(type == "string" and length > 0)' <<<"$metadata")
-# Existing URLs interpolate version verbatim, including any v prefix.
+old_version=$(field version "$TARGET_FILE")
+if ((! UPDATE_FORCE)) && [[ $tag == "$old_version" ]]; then
+  log 32 "Already up to date: $TARGET_FILE ($tag)"
+  exit 0
+fi
+# Existing URLs interpolate version verbatim, including any v prefix
 set_field version "$tag"
 tag_url=$(jq -rn --arg tag "$tag" '$tag | @uri')
 for asset in "${ASSETS[@]}"; do
-  hash=$(prefetch "https://github.com/$OWNER/$REPO/releases/download/$tag_url/$asset")
+  log 36 "$asset: $tag (downloading)"
+  hash=$(update_prefetch "https://github.com/$OWNER/$REPO/releases/download/$tag_url/$asset" flat "$asset")
   ASSET=$asset VALUE=$hash perl -0777 -i -pe '
     my $n = s{(url\h*=\h*"[^"\n]*/\Q$ENV{ASSET}\E";\s*(?:sha256|hash)\h*=\h*)"[^"\n]*"}{$1."\"".$ENV{VALUE}."\""}ge;
     die "Expected one hash for $ENV{ASSET}, found $n\n" unless $n == 1;

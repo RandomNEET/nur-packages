@@ -10,33 +10,12 @@ LOCK_FILE="package-lock.json"
 # Template body: keep identical within the same updater family.
 # Requires Bash 4.3+, curl, jq, Perl and GNU coreutils.
 # Requires nix and tar; nodejs and prefetch-npm-deps run through nix.
-# Usage: bash update.sh [--commit] [target.nix]; relative arguments use the caller's cwd.
+# Usage: bash update.sh [--commit] [--force] [--no-cache] [target.nix]; relative arguments use the caller's cwd.
 set -euo pipefail
 
-# Color only terminal output; NO_COLOR disables it explicitly.
-log() {
-  local color=$1
-  shift
-  if [[ -t 1 && ${TERM:-} != dumb && -z ${NO_COLOR:-} ]]; then
-    printf '\033[%sm%s\033[0m\n' "$color" "$*"
-  else
-    printf '%s\n' "$*"
-  fi
-}
-
-fail() {
-  log 31 "Error: $*" >&2
-  exit 1
-}
-require() {
-  local command
-  for command in "$@"; do
-    command -v "$command" >/dev/null || fail "Required command not found: $command"
-  done
-}
-require curl jq perl
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/../../scripts/lib/update-common.sh"
+require curl jq perl nix tar sha256sum awk stat
 update_parse_args "$@"
 TARGET_FILE=$(realpath -- "${UPDATE_TARGET:-${NIX_FILE:-$SCRIPT_DIR/$TARGET}}")
 [[ -f $TARGET_FILE ]] || fail "Target file not found: $TARGET_FILE"
@@ -50,6 +29,7 @@ COMMITTING=0
 cleanup() {
   local status=$? i
   trap - EXIT
+  update_abort_active
   if ((COMMITTING)); then
     for i in "${!DESTINATIONS[@]}"; do
       if [[ -f $UPDATE_TMP/backup/$i ]]; then
@@ -68,15 +48,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 cp -p -- "$TARGET_FILE" "$WORK_FILE"
 log 36 "Checking updates: $(basename -- "$TARGET_DIR")"
-http() { curl --fail --silent --show-error --location --retry 3 "$@"; }
-# Supply GITHUB_TOKEN through the environment, never hardcode or log it.
-github() {
-  local headers=(-H 'Accept: application/vnd.github+json')
-  if [[ -n ${GITHUB_TOKEN:-} ]]; then
-    headers+=(-H "Authorization: Bearer $GITHUB_TOKEN")
-  fi
-  http "${headers[@]}" "https://api.github.com/repos/$OWNER/$REPO/$1"
-}
 field() {
   FIELD=$1 perl -0777 -ne '
     my @values = /^\h*\Q$ENV{FIELD}\E\h*=\h*"([^"\n]*)"\h*;/mg;
@@ -91,19 +62,6 @@ set_field() {
     die "Expected one $ENV{FIELD} assignment, found $n\n" unless $n == 1;
   ' "${3:-$WORK_FILE}"
 }
-validate_hash() {
-  [[ $1 =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]] || fail "Invalid SHA-256 SRI hash"
-}
-prefetch() {
-  local raw hash args=()
-  [[ ${2:-} != unpack ]] || args+=(--unpack)
-  log 36 "Prefetching: $1" >&2
-  raw=$(nix-prefetch-url "${args[@]}" "$1")
-  [[ -n $raw ]] || fail "Empty source hash"
-  hash=$(nix hash to-sri --type sha256 "$raw")
-  validate_hash "$hash"
-  printf '%s\n' "$hash"
-}
 stage_file() {
   STAGED_FILES+=("$1")
   DESTINATIONS+=("$TARGET_DIR/$2")
@@ -114,6 +72,7 @@ finish() {
     if ! cmp -s -- "${STAGED_FILES[i]}" "${DESTINATIONS[i]}"; then changed=1; fi
   done
   if ((! changed)); then
+    update_cache_clear_used
     log 32 "Already up to date: $TARGET_FILE"
     return
   fi
@@ -129,21 +88,23 @@ finish() {
   COMMITTING=1
   for i in "${!DESTINATIONS[@]}"; do mv -f -- "${STAGED_FILES[i]}" "${DESTINATIONS[i]}"; done
   COMMITTING=0
+  update_cache_clear_used
   log 32 "Updated: $TARGET_FILE"
   update_git_commit "$package" "$old_version" "$new_version" "${DESTINATIONS[@]}"
 }
 
-require nix tar
-metadata=$(http "$REGISTRY/$PACKAGE/latest")
+metadata=$(update_http "$REGISTRY/$PACKAGE/latest")
 version=$(jq -er '.version | select(type == "string" and length > 0)' <<<"$metadata")
-if [[ $(field version) == "$version" ]]; then
-  finish
+if ((! UPDATE_FORCE)) && [[ $(field version) == "$version" ]]; then
+  log 32 "Already up to date: $TARGET_FILE ($version)"
   exit 0
 fi
 url=$(jq -er --arg registry "$REGISTRY/" '.dist.tarball | select(type == "string" and startswith($registry))' <<<"$metadata")
-hash=$(nix store prefetch-file "$url" --json | jq -er '.hash')
-validate_hash "$hash"
-http "$url" -o "$UPDATE_TMP/package.tgz"
+log 36 "$PACKAGE: $version (downloading)"
+update_download "$url" "$UPDATE_TMP/package.tgz"
+hash=$(nix hash file --sri --type sha256 "$UPDATE_TMP/package.tgz")
+update_validate_hash "$hash"
+nix store add --mode flat --hash-algo sha256 --name "$(basename -- "$url")" "$UPDATE_TMP/package.tgz" >/dev/null 2>&1 || true
 mkdir "$UPDATE_TMP/source"
 tar xzf "$UPDATE_TMP/package.tgz" -C "$UPDATE_TMP/source" --strip-components=1
 (
@@ -152,7 +113,7 @@ tar xzf "$UPDATE_TMP/package.tgz" -C "$UPDATE_TMP/source" --strip-components=1
 )
 jq -e '.lockfileVersion and .packages' "$UPDATE_TMP/source/package-lock.json" >/dev/null
 deps_hash=$(nix run nixpkgs#prefetch-npm-deps -- "$UPDATE_TMP/source/package-lock.json")
-validate_hash "$deps_hash"
+update_validate_hash "$deps_hash"
 set_field version "$version"
 set_field hash "$hash"
 set_field npmDepsHash "$deps_hash"
