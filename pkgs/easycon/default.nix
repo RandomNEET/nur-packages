@@ -87,6 +87,10 @@ buildDotnetModule (finalAttrs: {
   postPatch = ''
     # Use Nix's Tesseract rather than the bundled Linux binary.
     rm src/EzTesseract/runtimes/linux-x64/native/libtesseract.so
+    # Disable Windows targeting to avoid SDK-version-coupled WindowsDesktop ref packs
+    substituteInPlace Directory.Packages.props \
+      --replace-fail '<EnableWindowsTargeting>true</EnableWindowsTargeting>' \
+      '<EnableWindowsTargeting>false</EnableWindowsTargeting>'
     # The store is read-only: logs belong in the user's data directory.
     substituteInPlace src/EasyCon2.Avalonia.Core/Services/LogService.cs src/EasyCon2.CLI/Program.cs \
       --replace-fail 'Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs")' \

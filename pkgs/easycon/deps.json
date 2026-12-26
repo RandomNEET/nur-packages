@@ -330,24 +330,6 @@
     "url": "https://api.nuget.org/v3-flatcontainer/microsoft.win32.systemevents/11.0.0-preview.4.26230.115/microsoft.win32.systemevents.11.0.0-preview.4.26230.115.nupkg"
   },
   {
-    "pname": "Microsoft.WindowsDesktop.App.Ref",
-    "version": "10.0.14",
-    "hash": "sha256-Z8cQ60pe4Opa5jdSI7Vi2tcX0h/b2ythN0/5lG1c674=",
-    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windowsdesktop.app.ref/10.0.14/microsoft.windowsdesktop.app.ref.10.0.14.nupkg"
-  },
-  {
-    "pname": "Microsoft.WindowsDesktop.App.Ref",
-    "version": "10.0.15",
-    "hash": "sha256-ZIUX1yp3K8RhviXvY3u6PGid5Cbvcfc8/0tMHNY6d6Y=",
-    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windowsdesktop.app.ref/10.0.15/microsoft.windowsdesktop.app.ref.10.0.15.nupkg"
-  },
-  {
-    "pname": "Microsoft.WindowsDesktop.App.Ref",
-    "version": "6.0.36",
-    "hash": "sha256-K8l2UQgrEOJt6w3Q4Jy7dJlXAI1gG6o+2NEBgmG8dG4=",
-    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windowsdesktop.app.ref/6.0.36/microsoft.windowsdesktop.app.ref.6.0.36.nupkg"
-  },
-  {
     "pname": "ModelContextProtocol.Core",
     "version": "1.4.0",
     "hash": "sha256-VIEw1aXPPElUXYd3we3UmBU6tlsUhgYE8FeFiKgyV/4=",
